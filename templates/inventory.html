@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Inventory{% endblock %}
+{% block content %}
+<div class="pagehead"><div><h1>Inventory management</h1>
+  <p>Ingredient stock is reduced automatically from each order using the recipe table. Restock items below their reorder level.</p></div></div>
+
+<div class="kpis">
+  <div class="kpi"><div class="label">Ingredients tracked</div><div class="value" id="kCount">–</div></div>
+  <div class="kpi alert"><div class="label">Critical (below 50% of reorder)</div><div class="value" id="kCrit">–</div></div>
+  <div class="kpi"><div class="label">Low (below reorder level)</div><div class="value" id="kLow" style="color:var(--warn)">–</div></div>
+  <div class="kpi"><div class="label">Stock value</div><div class="value" id="kVal">–</div></div>
+</div>
+
+<div class="grid g-2-1">
+  <div class="card"><h2>Stock levels</h2>
+    <div class="scroll" style="max-height:620px"><table class="t"><thead><tr><th>Ingredient</th><th>Status</th><th class="n">In stock</th><th class="n">Reorder at</th><th class="n">Used / day</th><th class="n">Days left</th><th>Supplier</th><th>Restock</th></tr></thead>
+    <tbody id="tbl"></tbody></table></div></div>
+  <div class="card"><h2 id="hTitle">Stock movement</h2><p class="small muted" style="margin-top:-6px">Click an ingredient to see its daily purchases (in) and kitchen usage (out).</p>
+    <div class="chart tall"><canvas id="cHist"></canvas></div>
+    <div class="small muted">Shelf life: <b id="shelf">–</b></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let INV = [];
+async function load() {
+  INV = await api("/api/inventory");
+  document.getElementById("kCount").textContent = INV.length;
+  document.getElementById("kCrit").textContent = INV.filter(i => i.status === "Critical").length;
+  document.getElementById("kLow").textContent = INV.filter(i => i.status === "Low").length;
+  document.getElementById("kVal").textContent = rs(INV.reduce((a, b) => a + b.stock_value, 0));
+  const order = { Critical: 0, Low: 1, OK: 2 };
+  INV.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+  document.getElementById("tbl").innerHTML = INV.map(i => `<tr style="cursor:pointer" onclick="showHist(${i.ingredient_id})">
+    <td><b>${esc(i.name)}</b></td>
+    <td><span class="pill ${i.status === "Critical" ? "crit" : i.status === "Low" ? "low" : "ok"}">${i.status === "OK" ? "✓ OK" : "⚠ " + i.status}</span></td>
+    <td class="n">${i.current_stock.toFixed(1)} ${esc(i.unit)}</td><td class="n">${i.reorder_level} ${esc(i.unit)}</td>
+    <td class="n">${i.daily_use}</td><td class="n">${i.days_cover ?? "–"}</td><td class="small">${esc(i.supplier)}</td>
+    <td onclick="event.stopPropagation()" style="white-space:nowrap"><input type="number" id="q${i.ingredient_id}" min="0" step="0.5" placeholder="${esc(i.unit)}" style="width:70px;padding:5px">
+      <button class="btn sm" onclick="restock(${i.ingredient_id})">Add</button></td></tr>`).join("");
+}
+async function showHist(id) {
+  const ing = INV.find(i => i.ingredient_id === id);
+  const h = await api(`/api/inventory/${id}/history`);
+  document.getElementById("hTitle").textContent = `Stock movement: ${ing.name} (${ing.unit})`;
+  document.getElementById("shelf").textContent = ing.shelf_life_days + " days · unit cost " + rs(ing.unit_cost) + "/" + ing.unit;
+  draw("cHist", { type: "bar", data: { labels: h.map(x => shortDate(x.day)), datasets: [
+      { label: "Purchased (in)", data: h.map(x => x.stock_in), backgroundColor: C.s3, maxBarThickness: 10 },
+      { label: "Used (out)", data: h.map(x => -x.stock_out), backgroundColor: C.s2, maxBarThickness: 10 }] },
+    options: { plugins: { tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ${Math.abs(c.raw)} ${ing.unit}` } } },
+      scales: { x: { stacked: true, grid: { display: false }, ticks: { maxTicksLimit: 8 } }, y: { stacked: true } } } });
+}
+async function restock(id) {
+  const q = +document.getElementById("q" + id).value;
+  if (!(q > 0)) return toast("Enter a quantity more than 0", "err");
+  try {
+    await api(`/api/inventory/${id}/restock`, { method: "POST", body: { quantity: q } });
+    const ing = INV.find(i => i.ingredient_id === id);
+    toast(`Added ${q} ${ing ? ing.unit : ""} ${ing ? ing.name : ""}`);
+    await load(); showHist(id);
+  } catch (e) { toast(e.message, "err"); }
+}
+load().then(() => { if (INV.length) showHist(INV[0].ingredient_id); });
+</script>
+{% endblock %}

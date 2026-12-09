@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Food Wastage{% endblock %}
+{% block content %}
+<div class="pagehead">
+  <div><h1>Food wastage analysis</h1><p id="rangeText">How much cooked food goes unsold or thrown away, and why</p></div>
+  <div class="seg" id="range"><button data-days="7">7 days</button><button data-days="30">30 days</button><button data-days="all">All</button></div>
+</div>
+
+<div class="kpis">
+  <div class="kpi"><div class="label">Plates prepared</div><div class="value" id="kPrep">–</div></div>
+  <div class="kpi"><div class="label">Plates wasted</div><div class="value" id="kWaste">–</div></div>
+  <div class="kpi alert"><div class="label">Wastage rate</div><div class="value" id="kPct">–</div><div class="sub">of everything cooked</div></div>
+  <div class="kpi alert"><div class="label">Money lost to waste</div><div class="value" id="kCost">–</div><div class="sub">at cost price</div></div>
+  <div class="kpi"><div class="label">Possible saving with forecast</div><div class="value" id="kSave" style="color:var(--good)">–</div><div class="sub">per day, see Dashboard</div></div>
+</div>
+
+<div class="grid g-2-1">
+  <div class="card"><h2>Wastage rate per day</h2><div class="chart"><canvas id="cTrend"></canvas></div></div>
+  <div class="card"><h2>Why food is wasted</h2><div class="chart"><canvas id="cReasons"></canvas></div></div>
+</div>
+
+<div class="grid g-2-1 mt">
+  <div class="card"><h2>Wastage rate by item</h2><div class="catlegend"></div><div class="chart tall"><canvas id="cItems"></canvas></div></div>
+  <div class="card"><h2>Wastage rate by weekday</h2><div class="chart tall"><canvas id="cDow"></canvas></div></div>
+</div>
+
+<div class="card mt"><h2>Cost of wastage by item</h2>
+  <div class="scroll"><table class="t"><thead><tr><th>Item</th><th>Category</th><th class="n">Prepared</th><th class="n">Sold</th><th class="n">Wasted</th><th class="n">Waste %</th><th class="n">Loss (₹)</th></tr></thead><tbody id="tbl"></tbody></table></div></div>
+
+<div class="card mt"><h2>📝 Log today's wastage (closing time)</h2>
+  <p class="muted small" style="margin-top:-6px">At closing, kitchen staff enter how many plates of each item were thrown away. Leftover = prepared − sold is filled in for you.</p>
+  <div class="scroll"><table class="t"><thead><tr><th>Item</th><th class="n">Prepared</th><th class="n">Sold</th><th class="n">Leftover</th><th>Wasted</th><th>Reason</th><th></th></tr></thead><tbody id="today"></tbody></table></div></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const REASONS = ["Unsold leftover", "Plate waste", "Spoiled", "Overcooked"];
+async function load(days) {
+  const [w, fc] = await Promise.all([api("/api/analytics/waste?days=" + days), api("/api/analytics/forecast")]);
+  const P = w.by_item.reduce((a, b) => a + b.prepared, 0), W = w.by_item.reduce((a, b) => a + b.wasted, 0);
+  const cost = w.by_item.reduce((a, b) => a + b.waste_cost, 0);
+  document.getElementById("kPrep").textContent = num(P);
+  document.getElementById("kWaste").textContent = num(W);
+  document.getElementById("kPct").textContent = P ? (100 * W / P).toFixed(1) + "%" : "–";
+  document.getElementById("kCost").textContent = rs(cost);
+  document.getElementById("kSave").textContent = rs(fc.items.reduce((a, b) => a + b.saving_rs, 0));
+  if (w.trend.length) document.getElementById("rangeText").textContent = `${shortDate(w.trend[0].day)} – ${shortDate(w.trend.at(-1).day)} · today is excluded until closing`;
+
+  draw("cTrend", { type: "line", data: { labels: w.trend.map(t => shortDate(t.day)),
+      datasets: [{ label: "Waste %", data: w.trend.map(t => t.waste_pct), borderColor: C.s8, backgroundColor: "rgba(236,70,71,.08)", fill: true, tension: .25, pointRadius: w.trend.length < 10 ? 4 : 0 }] },
+    options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.raw}% wasted · ${w.trend[c.dataIndex].wasted} of ${w.trend[c.dataIndex].prepared} plates` } } },
+      scales: { y: { beginAtZero: true, ticks: { callback: v => v + "%" } }, x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } } } } });
+
+  const rTot = w.reasons.reduce((a, b) => a + b.qty, 0);
+  draw("cReasons", { type: "bar", data: { labels: w.reasons.map(r => r.reason),
+      datasets: [{ data: w.reasons.map(r => r.qty), backgroundColor: C.s2, maxBarThickness: 22 }] },
+    options: { indexAxis: "y", plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${num(c.raw)} plates (${Math.round(100 * c.raw / rTot)}%)` } } },
+      scales: { y: { grid: { display: false } } } } });
+
+  const byPct = [...w.by_item].sort((a, b) => b.waste_pct - a.waste_pct);
+  draw("cItems", { type: "bar", data: { labels: byPct.map(i => i.icon + " " + i.name),
+      datasets: [{ data: byPct.map(i => i.waste_pct), backgroundColor: byPct.map(i => CATEGORY_COLOR[i.category]), maxBarThickness: 14 }] },
+    options: { indexAxis: "y", interaction: { mode: "nearest", axis: "y", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => { const i = byPct[c.dataIndex];
+        return [` ${i.waste_pct}% wasted`, ` ${num(i.wasted)} of ${num(i.prepared)} plates · ${rs(i.waste_cost)} lost`]; } } } },
+      scales: { x: { ticks: { callback: v => v + "%" } }, y: { grid: { display: false }, ticks: { autoSkip: false, font: { size: 11 } } } } } });
+
+  draw("cDow", { type: "bar", data: { labels: w.by_weekday.map(d => DAYS[d.dow]),
+      datasets: [{ data: w.by_weekday.map(d => d.waste_pct), backgroundColor: C.s8, maxBarThickness: 40 }] },
+    options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.raw}% wasted` } } },
+      scales: { y: { beginAtZero: true, ticks: { callback: v => v + "%" } }, x: { grid: { display: false } } } } });
+
+  document.getElementById("tbl").innerHTML = w.by_item.map(i => `<tr><td>${esc(i.icon)} ${esc(i.name)}</td><td>${esc(i.category)}</td>
+    <td class="n">${num(i.prepared)}</td><td class="n">${num(i.sold)}</td><td class="n">${num(i.wasted)}</td>
+    <td class="n"><span class="pill ${i.waste_pct > 15 ? "crit" : i.waste_pct > 8 ? "low" : "ok"}">${i.waste_pct}%</span></td>
+    <td class="n">${rs(i.waste_cost)}</td></tr>`).join("");
+
+  document.getElementById("today").innerHTML = w.today.map(t => {
+    const left = Math.max(0, t.qty_prepared - t.qty_sold);
+    return `<tr><td>${esc(t.icon)} ${esc(t.name)}</td><td class="n">${t.qty_prepared}</td><td class="n">${t.qty_sold}</td><td class="n">${left}</td>
+      <td><input type="number" min="0" max="${t.qty_prepared}" step="1" id="w${t.item_id}" value="${t.qty_wasted || left}" style="width:80px"></td>
+      <td><select id="r${t.item_id}">${REASONS.map(r => `<option ${r === t.waste_reason ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+      <td><button class="btn sm ${t.waste_reason ? "ghost" : ""}" onclick="save(${t.item_id})">${t.waste_reason ? "Saved ✓" : "Save"}</button></td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="empty">No production recorded today (canteen closed).</td></tr>`;
+}
+async function save(id) {
+  const v = document.getElementById("w" + id).value;
+  if (v === "" || !Number.isInteger(+v) || +v < 0) return toast("Enter a whole number of plates (0 or more)", "err");
+  try {
+    await api("/api/waste", { method: "POST", body: { item_id: id, qty_wasted: +v, reason: document.getElementById("r" + id).value } });
+    toast("Wastage saved");
+    load(cur);
+  } catch (e) { toast(e.message, "err"); }
+}
+let cur = "30";
+rangeSelector(d => { cur = d; load(d); }, "30");
+</script>
+{% endblock %}

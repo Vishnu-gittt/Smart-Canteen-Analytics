@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Reports & SQL{% endblock %}
+{% block content %}
+<div class="pagehead"><div><h1>Reports, exports &amp; SQL</h1><p>Download the data for Excel / Power BI, or query the database directly with SQL.</p></div></div>
+
+<div class="grid g2">
+  <div class="card">
+    <h2>📥 Download data</h2>
+    <a class="dl" href="/api/export/canteen_data.xlsx" style="border-color:var(--brand);background:var(--brand-2);margin-bottom:10px">
+      <b>📊 canteen_data.xlsx: everything in one Excel workbook</b><span class="small muted">One sheet per table. Best for Excel and Power BI.</span></a>
+    <div class="downloads">
+      {% for t in tables %}<a class="dl" href="/api/export/{{ t }}.csv"><b>{{ t }}.csv</b><span class="small muted">CSV</span></a>{% endfor %}
+    </div>
+  </div>
+  <div class="card">
+    <h2>📈 Using the data in Power BI</h2>
+    <ol class="steps-list">
+      <li>Download <b>canteen_data.xlsx</b> (or the CSV files).</li>
+      <li>In Power BI Desktop: <b>Home → Get data → Excel workbook</b>, select the sheets you need (start with <code>sales_fact</code> and <code>daily_production_waste</code>).</li>
+      <li>In <b>Power Query</b>, check the column types: dates as <i>Date</i>, amounts as <i>Decimal</i>.</li>
+      <li>Build visuals: revenue by <code>order_date</code> (line), orders by <code>order_hour</code> × <code>weekday</code> (matrix with conditional formatting), <code>qty_wasted</code> by <code>item</code> (bar), slicers on <code>category</code> and <code>department</code>.</li>
+      <li>Example DAX measure: <code>Waste % = DIVIDE(SUM(daily_production_waste[qty_wasted]), SUM(daily_production_waste[qty_prepared]))</code></li>
+    </ol>
+    <p class="small muted">Menus and steps in Power BI change over time, so check Microsoft's current documentation if something looks different.</p>
+  </div>
+</div>
+
+<div class="card mt">
+  <h2>🧮 SQL lab (read-only)</h2>
+  <p class="small muted" style="margin-top:-6px">Pick an example query or write your own <code>SELECT</code>. Tables: menu_items, customers, orders, order_items, daily_production, ingredients, recipe, stock_movements.</p>
+  <div class="chips" id="presets" style="margin-bottom:10px"></div>
+  <textarea class="sql" id="sql"></textarea>
+  <div style="display:flex;gap:8px;align-items:center;margin:10px 0"><button class="btn" onclick="run()">▶ Run query</button><span class="small muted" id="meta"></span></div>
+  <div class="scroll" style="max-height:420px"><table class="t" id="result"></table></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const PRESETS = {
+  "Top 5 items by revenue": `SELECT m.name, SUM(oi.quantity) AS units, SUM(oi.quantity * oi.unit_price) AS revenue
+FROM order_items oi
+JOIN menu_items m ON m.item_id = oi.item_id
+JOIN orders o ON o.order_id = oi.order_id
+WHERE o.status != 'Cancelled'
+GROUP BY m.name
+ORDER BY revenue DESC
+LIMIT 5`,
+  "Peak hours": `SELECT CAST(substr(order_time, 12, 2) AS INT) AS hour,
+       COUNT(*) AS orders,
+       ROUND(AVG(wait_minutes), 1) AS avg_wait_min
+FROM orders
+GROUP BY hour
+ORDER BY orders DESC`,
+  "Waste % by item": `SELECT m.name,
+       SUM(p.qty_prepared) AS prepared,
+       SUM(p.qty_wasted) AS wasted,
+       ROUND(100.0 * SUM(p.qty_wasted) / SUM(p.qty_prepared), 1) AS waste_pct
+FROM daily_production p
+JOIN menu_items m ON m.item_id = p.item_id
+GROUP BY m.name
+ORDER BY waste_pct DESC`,
+  "Revenue by weekday": `SELECT CASE strftime('%w', order_time)
+         WHEN '1' THEN 'Mon' WHEN '2' THEN 'Tue' WHEN '3' THEN 'Wed'
+         WHEN '4' THEN 'Thu' WHEN '5' THEN 'Fri' WHEN '6' THEN 'Sat' END AS weekday,
+       COUNT(*) AS orders,
+       ROUND(SUM(total_amount)) AS revenue,
+       ROUND(SUM(total_amount) / COUNT(DISTINCT substr(order_time, 1, 10))) AS revenue_per_day
+FROM orders
+WHERE status != 'Cancelled'
+GROUP BY strftime('%w', order_time)
+ORDER BY strftime('%w', order_time)`,
+  "Ingredients to reorder": `SELECT name, unit, ROUND(current_stock, 1) AS in_stock, reorder_level, supplier
+FROM ingredients
+WHERE current_stock < reorder_level
+ORDER BY current_stock / reorder_level`,
+  "Loyal customers": `SELECT c.roll_no, c.name, c.department, COUNT(*) AS visits, ROUND(SUM(o.total_amount)) AS spent
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
+GROUP BY c.customer_id
+HAVING visits >= 30
+ORDER BY visits DESC`,
+};
+const pre = document.getElementById("presets");
+pre.innerHTML = Object.keys(PRESETS).map(k => `<span class="chip">${k}</span>`).join("");
+pre.onclick = e => { if (e.target.classList.contains("chip")) { document.getElementById("sql").value = PRESETS[e.target.textContent]; run(); } };
+
+async function run() {
+  const meta = document.getElementById("meta"), out = document.getElementById("result");
+  const t0 = performance.now();
+  try {
+    const r = await api("/api/sql", { method: "POST", body: { query: document.getElementById("sql").value } });
+    meta.textContent = `${r.rows.length}${r.truncated ? "+" : ""} rows · ${Math.round(performance.now() - t0)} ms`;
+    const numeric = r.columns.map((_, j) => r.rows.length > 0 && r.rows.every(row => row[j] === null || typeof row[j] === "number"));
+    out.innerHTML = `<thead><tr>${r.columns.map((c, j) => `<th class="${numeric[j] ? "n" : ""}">${esc(c)}</th>`).join("")}</tr></thead><tbody>` +
+      (r.rows.length ? r.rows.map(row => `<tr>${row.map((v, j) => `<td class="${numeric[j] ? "n" : ""}">${v === null ? '<span class="muted">NULL</span>' : esc(v)}</td>`).join("")}</tr>`).join("")
+        : `<tr><td colspan="${r.columns.length}" class="empty">No rows match this query.</td></tr>`) + "</tbody>";
+  } catch (e) { meta.textContent = ""; out.innerHTML = `<tr><td style="color:var(--bad)">⚠ ${esc(e.message)}</td></tr>`; }
+}
+document.getElementById("sql").value = PRESETS["Top 5 items by revenue"];
+run();
+</script>
+{% endblock %}

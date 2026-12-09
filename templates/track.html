@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Track Order{% endblock %}
+{% block content %}
+<div class="pagehead"><div><h1>Track your order</h1><p>Enter your token number or roll number. This page refreshes on its own.</p></div></div>
+<div class="grid g-1-2">
+  <div class="card">
+    <label class="field" style="margin-top:0">Token number</label>
+    <div style="display:flex;gap:8px"><input id="oid" placeholder="e.g. 15850" style="flex:1"><button class="btn" onclick="showOrder()">Track</button></div>
+    <label class="field">…or see order history by roll number</label>
+    <div style="display:flex;gap:8px"><input id="roll" placeholder="e.g. 23CSE045" style="flex:1"><button class="btn ghost" onclick="showHistory()">History</button></div>
+  </div>
+  <div class="card" id="orderCard"><div class="empty">No order selected yet.</div></div>
+</div>
+<div class="card mt" id="historyCard" style="display:none">
+  <h2>Order history</h2>
+  <table class="t"><thead><tr><th>Token</th><th>Date &amp; time</th><th>Items</th><th>Payment</th><th class="n">Amount</th><th>Status</th></tr></thead><tbody id="hist"></tbody></table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const FLOW = ["Placed", "Preparing", "Ready", "Collected"];
+const ICON = { Placed: "🧾", Preparing: "👨‍🍳", Ready: "🔔", Collected: "😋" };
+const statusPill = s => `<span class="pill ${s === "Collected" ? "ok" : s === "Cancelled" ? "crit" : s === "Ready" ? "ok" : "low"}">${esc(s)}</span>`;
+let timer;
+
+async function showOrder(id) {
+  id = String(id || document.getElementById("oid").value.trim()).replace(/^#/, "");
+  if (!id) return;
+  if (!/^\d+$/.test(id)) { document.getElementById("orderCard").innerHTML = `<div class="empty">A token number has digits only, e.g. 15850.</div>`; return; }
+  document.getElementById("oid").value = id;
+  clearInterval(timer);
+  const card = document.getElementById("orderCard");
+  try {
+    const o = await api("/api/orders/" + encodeURIComponent(id));
+    const idx = FLOW.indexOf(o.status);
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div><div class="muted small">Token</div><div style="font-size:28px;font-weight:800">#${o.order_id}</div></div>
+        <div style="text-align:right">${statusPill(o.status)}<div class="muted small" style="margin-top:4px">${esc(o.customer_name)} · ${esc(o.roll_no)}</div></div>
+      </div>
+      ${o.status === "Cancelled" ? `<p class="muted">This order was cancelled.</p>` : `<div class="steps">${FLOW.map((s, i) =>
+        `<div class="step ${i <= idx ? "done" : ""} ${i === idx ? "cur" : ""}"><div class="dot">${i <= idx ? ICON[s] : ""}</div>${s}</div>`).join("")}</div>`}
+      <p class="muted small">${o.status === "Ready" ? "🔔 Your food is ready! Please collect it at the counter." :
+        o.status === "Collected" ? "Enjoy your meal!" : `Estimated wait: about ${o.wait_minutes} min from ${o.order_time.slice(11, 16)}`}</p>
+      <table class="t">${o.items.map(i => `<tr><td>${esc(i.icon)} ${esc(i.name)}</td><td class="n">× ${i.quantity}</td><td class="n">₹${i.quantity * i.unit_price}</td></tr>`).join("")}
+      <tr><td><b>Total</b> · ${esc(o.payment_mode)}</td><td></td><td class="n"><b>${rs(o.total_amount)}</b></td></tr></table>`;
+    if (!["Collected", "Cancelled"].includes(o.status)) timer = setInterval(() => showOrder(id), 5000);
+  } catch { card.innerHTML = `<div class="empty">No order found with token #${esc(id)}.</div>`; }
+}
+
+async function showHistory() {
+  const r = document.getElementById("roll").value.trim();
+  if (!r) return;
+  let list;
+  try { list = await api("/api/orders?roll_no=" + encodeURIComponent(r)); }
+  catch (e) { return toast(e.message, "err"); }
+  document.getElementById("historyCard").style.display = "block";
+  document.getElementById("hist").innerHTML = list.length ? list.map(o => `<tr style="cursor:pointer" onclick="showOrder(${o.order_id});window.scrollTo({top:0,behavior:'smooth'})">
+      <td><b>#${o.order_id}</b></td><td>${o.order_time.slice(0, 16)}</td>
+      <td>${o.items.map(i => `${esc(i.icon)} ${esc(i.name)} ×${i.quantity}`).join(", ")}</td>
+      <td>${esc(o.payment_mode)}</td><td class="n">${rs(o.total_amount)}</td><td>${statusPill(o.status)}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty">No orders for this roll number.</td></tr>`;
+}
+
+document.getElementById("oid").addEventListener("keydown", e => { if (e.key === "Enter") showOrder(); });
+document.getElementById("roll").addEventListener("keydown", e => { if (e.key === "Enter") showHistory(); });
+const q = new URLSearchParams(location.search).get("order");
+if (q) { document.getElementById("oid").value = q; showOrder(q); }
+</script>
+{% endblock %}

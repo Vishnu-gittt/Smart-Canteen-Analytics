@@ -1,0 +1,204 @@
+{% extends "base.html" %}
+{% block title %}Order Food{% endblock %}
+{% block content %}
+<div class="hero">
+  <div>
+    <h1>Hungry? Order ahead, skip the queue.</h1>
+    <p>Pick your food, pay by UPI or cash, and collect it at the counter when your token is called.</p>
+  </div>
+  <div class="now" id="nowServing">Loading…</div>
+</div>
+
+<div class="order-layout">
+  <section>
+    <div class="tabs" id="tabs">
+      <button data-cat="All" class="on">All</button>
+      <button data-cat="Breakfast">🌅 Breakfast</button>
+      <button data-cat="Meals">🍛 Meals</button>
+      <button data-cat="Snacks">🥟 Snacks</button>
+      <button data-cat="Beverages">☕ Beverages</button>
+      <span class="sp"></span>
+      <label class="small muted"><input type="checkbox" id="onlyNow"> Serving now only</label>
+    </div>
+    <div class="items" id="items"></div>
+  </section>
+
+  <aside class="card cart">
+    <h2>🛒 Your order</h2>
+    <div id="cartLines"><div class="empty">Your cart is empty.<br>Add something tasty!</div></div>
+    <div class="cart-total"><span>Total</span><span id="cartTotal">₹0</span></div>
+
+    <label class="field">Roll number</label>
+    <input id="roll" placeholder="e.g. 23CSE045" style="width:100%" autocomplete="off">
+    <div class="small muted" id="who"></div>
+    <div id="newUser" style="display:none">
+      <label class="field" for="newName">Your name</label>
+      <input id="newName" maxlength="60" placeholder="e.g. Priya S" style="width:100%" autocomplete="name">
+      <label class="field" for="newDept">Department</label>
+      <select id="newDept" style="width:100%"><option value="">Select…</option></select>
+    </div>
+    <div class="small muted" style="margin-top:6px">Demo accounts:</div>
+    <div class="chips" id="demoUsers"></div>
+
+    <label class="field">Payment</label>
+    <div class="paymodes">
+      <label><input type="radio" name="pay" value="UPI" checked><span>📱 UPI</span></label>
+      <label><input type="radio" name="pay" value="Cash"><span>💵 Cash</span></label>
+      <label><input type="radio" name="pay" value="Card"><span>💳 Card</span></label>
+      <label><input type="radio" name="pay" value="Wallet"><span>👛 Wallet</span></label>
+    </div>
+    <button class="btn block mt" id="placeBtn" disabled>Place order</button>
+  </aside>
+</div>
+
+<button class="cartbar" id="cartBar" onclick="document.querySelector('.cart').scrollIntoView({behavior:'smooth'})">
+  <span id="cartBarCount"></span><b id="cartBarTotal"></b><span>View cart ↓</span>
+</button>
+
+<div class="modal-bg" id="modal">
+  <div class="modal">
+    <div style="font-size:40px">✅</div>
+    <h2 style="font-size:18px;margin:8px 0 0">Order placed!</h2>
+    <div class="muted small">Your token number</div>
+    <div class="token" id="mToken"></div>
+    <p id="mInfo" class="muted"></p>
+    <div style="display:flex;gap:8px;justify-content:center">
+      <a class="btn" id="mTrack" href="#">Track order</a>
+      <button class="btn ghost" onclick="document.getElementById('modal').classList.remove('show')">Order more</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let MENU = [], cart = {}, cat = "All", isNewUser = false;
+const ROLL_RE = /^[A-Z0-9]{3,15}$/;
+
+async function loadMenu() {
+  MENU = await api("/api/menu");
+  const serving = MENU.filter(m => m.serving_now).length;
+  document.getElementById("nowServing").innerHTML = serving
+    ? `🟢 Kitchen open · <b>${serving}</b> items serving now`
+    : `🌙 Kitchen closed right now (open 8 AM – 6 PM).<br><span class="small">Demo: you can still place orders.</span>`;
+  render();
+}
+
+function render() {
+  const onlyNow = document.getElementById("onlyNow").checked;
+  const list = MENU.filter(m => (cat === "All" || m.category === cat) && (!onlyNow || m.serving_now));
+  document.getElementById("items").innerHTML = list.map(m => {
+    const soldOut = m.remaining === 0;
+    const q = cart[m.item_id] || 0;
+    const left = m.remaining === null ? "" :
+      soldOut ? `<span class="pill crit left">Sold out</span>` :
+      m.remaining <= 15 ? `<span class="pill low left">Only ${m.remaining} left</span>` : "";
+    const action = soldOut ? `<button class="btn sm" disabled>Sold out</button>` :
+      q ? `<span class="qty"><button onclick="add(${m.item_id},-1)">−</button><span>${q}</span><button onclick="add(${m.item_id},1)">+</button></span>`
+        : `<button class="btn sm" onclick="add(${m.item_id},1)">Add +</button>`;
+    return `<div class="item ${soldOut ? "off" : ""}">
+      ${left}
+      <div class="ic">${esc(m.icon)}</div>
+      <div class="nm"><span class="veg ${m.is_veg ? "" : "nv"}" title="${m.is_veg ? "Veg" : "Non-veg"}"></span>${esc(m.name)}</div>
+      <div class="meta">${esc(m.category)} · ~${m.prep_minutes} min</div>
+      <div class="meta"><span class="nowrap">🕘 ${esc(m.available_from)}–${esc(m.available_to)}</span>
+        ${m.serving_now ? "" : '<span class="pill grey">not serving now</span>'}</div>
+      <div class="row"><span class="price">₹${m.price}</span>${action}</div>
+    </div>`;
+  }).join("") || `<div class="empty">Nothing in this section is being served right now.</div>`;
+  renderCart();
+}
+
+function add(id, d) {
+  cart[id] = Math.max(0, Math.min(10, (cart[id] || 0) + d));
+  if (!cart[id]) delete cart[id];
+  render();
+}
+
+function renderCart() {
+  const lines = Object.entries(cart).map(([id, q]) => ({ ...MENU.find(m => m.item_id == id), q }));
+  const total = lines.reduce((s, l) => s + l.price * l.q, 0);
+  document.getElementById("cartLines").innerHTML = lines.length
+    ? lines.map(l => `<div class="cart-line"><span>${esc(l.icon)} ${esc(l.name)} × ${l.q}</span><b>₹${l.price * l.q}</b></div>`).join("")
+    : `<div class="empty">Your cart is empty.<br>Add something tasty!</div>`;
+  document.getElementById("cartTotal").textContent = rs(total);
+  const count = lines.reduce((s, l) => s + l.q, 0);
+  document.getElementById("cartBar").classList.toggle("show", count > 0);
+  document.getElementById("cartBarCount").textContent = `${count} item${count > 1 ? "s" : ""}`;
+  document.getElementById("cartBarTotal").textContent = rs(total);
+  const roll = document.getElementById("roll").value.trim();
+  document.getElementById("placeBtn").disabled = !lines.length || !ROLL_RE.test(roll.toUpperCase());
+}
+
+document.getElementById("tabs").addEventListener("click", e => {
+  if (!e.target.dataset.cat) return;
+  cat = e.target.dataset.cat;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b === e.target));
+  render();
+});
+document.getElementById("onlyNow").onchange = render;
+
+const rollEl = document.getElementById("roll");
+let lookupTimer;
+rollEl.oninput = () => {
+  renderCart();
+  clearTimeout(lookupTimer);
+  lookupTimer = setTimeout(async () => {
+    const r = rollEl.value.trim().toUpperCase();
+    const who = document.getElementById("who");
+    isNewUser = false;
+    document.getElementById("newUser").style.display = "none";
+    if (!r) return (who.textContent = "");
+    if (!ROLL_RE.test(r)) return (who.textContent = "Roll number: 3 to 15 letters and digits, no spaces.");
+    try {
+      const c = await api("/api/customers/" + encodeURIComponent(r));
+      who.innerHTML = `👋 Hi <b>${esc(c.name)}</b> (${esc(c.department)}) · ${c.orders} past orders`;
+    } catch {
+      isNewUser = true;
+      who.textContent = "New here? Tell us your name and we'll register you with your first order.";
+      document.getElementById("newUser").style.display = "block";
+    }
+  }, 300);
+};
+
+api("/api/demo-users").then(us => {
+  document.getElementById("demoUsers").innerHTML = us.map(u =>
+    `<button type="button" class="chip" data-roll="${esc(u.roll_no)}" title="${esc(u.name)}">${esc(u.roll_no)}</button>`).join("");
+});
+document.getElementById("demoUsers").addEventListener("click", e => {
+  const chip = e.target.closest("[data-roll]");
+  if (chip) { rollEl.value = chip.dataset.roll; rollEl.oninput(); }
+});
+api("/api/departments").then(ds => {
+  document.getElementById("newDept").innerHTML += ds.map(d => `<option>${esc(d)}</option>`).join("");
+});
+
+document.getElementById("placeBtn").onclick = async () => {
+  const btn = document.getElementById("placeBtn");
+  btn.disabled = true;
+  try {
+    if (isNewUser && !document.getElementById("newName").value.trim()) {
+      btn.disabled = false;
+      document.getElementById("newName").focus();
+      return toast("Please enter your name first", "err");
+    }
+    const res = await api("/api/orders", { method: "POST", body: {
+      roll_no: rollEl.value.trim(),
+      name: document.getElementById("newName").value.trim(),
+      department: document.getElementById("newDept").value,
+      payment_mode: document.querySelector("input[name=pay]:checked").value,
+      items: Object.entries(cart).map(([item_id, qty]) => ({ item_id: +item_id, qty })),
+    }});
+    document.getElementById("mToken").textContent = "#" + res.order_id;
+    document.getElementById("mInfo").innerHTML = `Total <b>${rs(res.total)}</b> · ready in about <b>${res.wait_minutes} min</b>`;
+    document.getElementById("mTrack").href = "/track?order=" + res.order_id;
+    document.getElementById("modal").classList.add("show");
+    cart = {};
+    rollEl.oninput();
+    loadMenu();
+  } catch (e) { toast(e.message, "err"); btn.disabled = false; }
+};
+
+loadMenu();
+</script>
+{% endblock %}

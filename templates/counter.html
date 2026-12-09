@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Counter{% endblock %}
+{% block content %}
+<div class="pagehead">
+  <div><h1>Kitchen counter</h1><p>Live queue of today's orders. Move each order along as it is cooked and handed over. Refreshes every 5 seconds.</p></div>
+</div>
+<div class="kpis">
+  <div class="kpi"><div class="label">Orders today</div><div class="value" id="kOrders">–</div></div>
+  <div class="kpi"><div class="label">Revenue today</div><div class="value" id="kRev">–</div></div>
+  <div class="kpi"><div class="label">Average wait</div><div class="value" id="kWait">–</div></div>
+  <div class="kpi"><div class="label">In the queue now</div><div class="value" id="kQueue">–</div></div>
+</div>
+<div class="board">
+  <div class="col"><h2>🧾 New <span class="pill grey" id="cPlaced">0</span></h2><div id="Placed"></div></div>
+  <div class="col"><h2>👨‍🍳 Preparing <span class="pill grey" id="cPreparing">0</span></h2><div id="Preparing"></div></div>
+  <div class="col"><h2>🔔 Ready for pickup <span class="pill grey" id="cReady">0</span></h2><div id="Ready"></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const NEXT = { Placed: ["Preparing", "Start cooking"], Preparing: ["Ready", "Mark ready"], Ready: ["Collected", "Handed over"] };
+
+async function load() {
+  const d = await api("/api/counter/orders");
+  document.getElementById("kOrders").textContent = num(d.today.orders);
+  document.getElementById("kRev").textContent = rs(d.today.revenue);
+  document.getElementById("kWait").textContent = d.today.avg_wait == null ? "–" : d.today.avg_wait + " min";
+  document.getElementById("kQueue").textContent = d.orders.filter(o => o.status !== "Ready").length;
+  for (const s of ["Placed", "Preparing", "Ready"]) {
+    const list = d.orders.filter(o => o.status === s);
+    document.getElementById("c" + s).textContent = list.length;
+    document.getElementById(s).innerHTML = list.map(o => {
+      const mins = Math.max(0, Math.round((Date.now() - new Date(o.order_time.replace(" ", "T"))) / 60000));
+      return `<div class="ticket ${s}">
+        <div class="top"><span>#${o.order_id}</span><span class="muted small">${o.order_time.slice(11, 16)} · ${mins} min ago</span></div>
+        <div class="small muted">${esc(o.customer_name)} · ${esc(o.roll_no)} · ${esc(o.payment_mode)} ${rs(o.total_amount)}</div>
+        <ul>${o.items.map(i => `<li>${esc(i.icon)} ${esc(i.name)} <b>× ${i.quantity}</b></li>`).join("")}</ul>
+        <div class="acts">
+          ${s !== "Ready" ? `<button class="btn ghost sm" onclick="setStatus(${o.order_id},'Cancelled')">Cancel</button>` : ""}
+          <button class="btn sm" onclick="setStatus(${o.order_id},'${NEXT[s][0]}')">${NEXT[s][1]} →</button>
+        </div></div>`;
+    }).join("") || `<div class="empty small">No orders here</div>`;
+  }
+}
+
+async function setStatus(id, status) {
+  if (status === "Cancelled" && !confirm(`Cancel order #${id}? The food and ingredients go back into stock.`)) return;
+  try {
+    await api(`/api/orders/${id}/status`, { method: "POST", body: { status } });
+    toast(`Order #${id} → ${status}`);
+  } catch (e) { toast(e.message, "err"); }
+  load();
+}
+load();
+setInterval(load, 5000);
+</script>
+{% endblock %}

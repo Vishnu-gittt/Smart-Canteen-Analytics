@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Staff login{% endblock %}
+{% block content %}
+<div class="login-box card">
+  <div style="font-size:34px">🔒</div>
+  <h1>Canteen staff login</h1>
+  <p class="muted">The counter, dashboard, wastage, inventory and reports pages are for canteen staff only.</p>
+  {% if error %}<div class="form-error">{{ error }}</div>{% endif %}
+  <form method="post" action="/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="field" for="pw">Staff password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus style="width:100%">
+    <button class="btn block mt" type="submit">Log in</button>
+  </form>
+  <p class="small muted" style="margin-top:14px">The password is shown in the terminal window where the app was started.</p>
+</div>
+{% endblock %}
