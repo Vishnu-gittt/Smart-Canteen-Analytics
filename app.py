@@ -248,7 +248,10 @@ def page_login():
         if ip in ("127.0.0.1", "::1"):  # behind the Cloudflare tunnel: use the visitor's real address
             ip = request.headers.get("CF-Connecting-IP", ip)
         tries, since = _failed_logins.get(ip, (0, 0.0))
-        if tries >= 5 and time.time() - since < 60:
+        if ON_VERCEL and not os.environ.get("CANTEEN_STAFF_PASSWORD"):
+            error = ("Staff login is not set up on this server yet: add the CANTEEN_STAFF_PASSWORD "
+                     "environment variable in Vercel and redeploy.")
+        elif tries >= 5 and time.time() - since < 60:
             error = "Too many wrong attempts. Wait a minute and try again."
         elif hmac.compare_digest(request.form.get("password", "").encode(), STAFF_PASSWORD.encode()):
             _failed_logins.pop(ip, None)
