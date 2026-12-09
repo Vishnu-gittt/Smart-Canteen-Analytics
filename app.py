@@ -37,6 +37,9 @@ from werkzeug.exceptions import HTTPException
 
 BASE = Path(__file__).resolve().parent
 ON_VERCEL = bool(os.environ.get("VERCEL"))
+if ON_VERCEL:  # Vercel servers run on UTC; the canteen keeps Indian time (change with CANTEEN_TZ)
+    os.environ["TZ"] = os.environ.get("CANTEEN_TZ", "Asia/Kolkata")
+    time.tzset()
 # Vercel's file system is read-only except /tmp, so the demo database lives there
 DB_PATH = Path("/tmp/canteen.db") if ON_VERCEL else BASE / "canteen.db"
 SECRETS_PATH = BASE / ".canteen_secrets.json"
